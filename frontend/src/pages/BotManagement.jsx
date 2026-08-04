@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import axios from "axios";
 import { toast } from "sonner";
 import {
@@ -11,19 +11,29 @@ import {
   Eye,
   EyeOff,
   CheckCircle2,
-  XCircle,
   Loader2,
   Camera,
   User,
-  FileText,
   Key,
-  MessageSquare,
   Sparkles,
-  Activity,
+  Info,
+  Zap,
+  Users,
+  MessageSquareCode,
 } from "lucide-react";
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
 const API = `${BACKEND_URL}/api`;
+
+// Debounce helper
+const useDebounce = (value, delay = 800) => {
+  const [debouncedValue, setDebouncedValue] = useState(value);
+  useEffect(() => {
+    const handler = setTimeout(() => setDebouncedValue(value), delay);
+    return () => clearTimeout(handler);
+  }, [value, delay]);
+  return debouncedValue;
+};
 
 const BotManagement = () => {
   const [config, setConfig] = useState({
@@ -42,24 +52,46 @@ const BotManagement = () => {
   const [showToken, setShowToken] = useState(false);
   const [status, setStatus] = useState({ connected: false, message: "جاري التحقق..." });
   const [botInfo, setBotInfo] = useState(null);
+  const [autoFetching, setAutoFetching] = useState(false);
   const fileInputRef = useRef(null);
+  const lastAutoFetchedToken = useRef("");
+
+  const debouncedToken = useDebounce(config.bot_token, 900);
 
   // Load config on mount
   useEffect(() => {
     loadConfig();
-    checkStatus();
   }, []);
+
+  // Auto-fetch bot info when a valid token is typed (debounced)
+  useEffect(() => {
+    if (
+      debouncedToken &&
+      debouncedToken.length >= 20 &&
+      debouncedToken.includes(":") &&
+      debouncedToken !== lastAutoFetchedToken.current
+    ) {
+      lastAutoFetchedToken.current = debouncedToken;
+      autoFetchBotInfo(debouncedToken);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [debouncedToken]);
 
   const loadConfig = async () => {
     try {
       setLoading(true);
       const response = await axios.get(`${API}/bot/config`);
       if (response.data.success) {
-        setConfig(response.data.data);
+        const data = response.data.data;
+        setConfig(data);
+        if (data.bot_token) {
+          lastAutoFetchedToken.current = data.bot_token;
+          // Check status silently
+          checkStatus();
+        }
       }
     } catch (error) {
       toast.error("فشل تحميل الإعدادات");
-      console.error(error);
     } finally {
       setLoading(false);
     }
@@ -79,6 +111,40 @@ const BotManagement = () => {
     }
   };
 
+  const autoFetchBotInfo = async (token) => {
+    setAutoFetching(true);
+    try {
+      const response = await axios.post(`${API}/bot/test-token`, {
+        bot_token: token,
+      });
+
+      if (response.data.success) {
+        const data = response.data.data;
+        setBotInfo(data);
+        setStatus({ connected: true, message: "متصل", bot_info: data });
+
+        // Auto-fill form fields from Telegram
+        setConfig((prev) => ({
+          ...prev,
+          bot_name: data.name || prev.bot_name,
+          bot_username: data.username || prev.bot_username,
+          bot_description: data.description || prev.bot_description,
+          bot_short_description: data.short_description || prev.bot_short_description,
+          bot_image: data.avatar || prev.bot_image,
+        }));
+
+        toast.success("✨ تم جلب بيانات البوت تلقائيًا من Telegram");
+      } else {
+        setStatus({ connected: false, message: response.data.message });
+        setBotInfo(null);
+      }
+    } catch (error) {
+      setStatus({ connected: false, message: "خطأ في الاتصال" });
+    } finally {
+      setAutoFetching(false);
+    }
+  };
+
   const handleInputChange = (field, value) => {
     setConfig((prev) => ({ ...prev, [field]: value }));
   };
@@ -88,31 +154,19 @@ const BotManagement = () => {
       toast.error("الرجاء إدخال Bot Token أولاً");
       return;
     }
-
     setTesting(true);
-    try {
-      const response = await axios.post(`${API}/bot/test-token`, {
-        bot_token: config.bot_token,
-      });
-
-      if (response.data.success) {
-        toast.success(response.data.message);
-        setBotInfo(response.data.data);
-        setStatus({ connected: true, message: "متصل", bot_info: response.data.data });
-      } else {
-        toast.error(response.data.message);
-        setStatus({ connected: false, message: response.data.message });
-      }
-    } catch (error) {
-      toast.error("فشل اختبار Token: " + (error.response?.data?.detail || error.message));
-    } finally {
-      setTesting(false);
-    }
+    lastAutoFetchedToken.current = ""; // force re-fetch
+    await autoFetchBotInfo(config.bot_token);
+    setTesting(false);
   };
 
   const saveChanges = async () => {
     if (!config.bot_token) {
       toast.error("Bot Token مطلوب");
+      return;
+    }
+    if (config.bot_name && config.bot_name.length > 64) {
+      toast.error("اسم البوت يجب ألا يتجاوز 64 حرف");
       return;
     }
 
@@ -130,15 +184,11 @@ const BotManagement = () => {
         toast.success(response.data.message);
         setConfig(response.data.data);
 
-        // Check sync results
         const failed = (response.data.sync_results || []).filter((r) => !r.success);
-        if (failed.length > 0) {
-          failed.forEach((f) => {
-            toast.warning(`تحذير في تحديث ${f.field}: ${f.error}`);
-          });
-        }
+        failed.forEach((f) => {
+          toast.warning(`تحذير في تحديث ${f.field}: ${f.error}`);
+        });
 
-        // Refresh status
         await checkStatus();
       }
     } catch (error) {
@@ -185,12 +235,14 @@ const BotManagement = () => {
       toast.error("فشل رفع الصورة: " + (error.response?.data?.detail || error.message));
     } finally {
       setUploadingImage(false);
+      // Reset input so same file can be re-uploaded
+      if (fileInputRef.current) fileInputRef.current.value = "";
     }
   };
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950 flex items-center justify-center">
+      <div className="flex-1 flex items-center justify-center min-h-screen">
         <div className="text-center">
           <Loader2 className="w-12 h-12 text-cyan-400 animate-spin mx-auto mb-4" />
           <p className="text-slate-300">جاري تحميل الإعدادات...</p>
@@ -200,101 +252,88 @@ const BotManagement = () => {
   }
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950 py-8 px-4" dir="rtl">
-      <div className="max-w-5xl mx-auto">
+    <div
+      className="flex-1 min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950 py-8 px-6"
+      dir="rtl"
+    >
+      <div className="max-w-6xl mx-auto">
         {/* Header */}
-        <div className="mb-8">
-          <div className="flex items-center justify-between flex-wrap gap-4">
-            <div className="flex items-center gap-3">
-              <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-cyan-500 to-blue-600 flex items-center justify-center shadow-lg shadow-cyan-500/25">
-                <Bot className="w-7 h-7 text-white" />
-              </div>
-              <div>
-                <h1 className="text-3xl font-bold bg-gradient-to-r from-cyan-400 to-blue-400 bg-clip-text text-transparent">
-                  Bot Management
-                </h1>
-                <p className="text-slate-400 text-sm mt-1">إدارة كاملة لبوت Telegram</p>
-              </div>
-            </div>
+        <div className="mb-8 flex items-start justify-between flex-wrap gap-4">
+          <div>
+            <h1 className="text-3xl font-bold bg-gradient-to-r from-cyan-400 via-blue-400 to-purple-400 bg-clip-text text-transparent">
+              إدارة البوت
+            </h1>
+            <p className="text-slate-400 text-sm mt-2">
+              تحكم كامل ببوت Telegram - تعديل الاسم، الوصف، الصورة والمزيد
+            </p>
+          </div>
 
-            {/* Status Badge */}
-            <div
-              className={`flex items-center gap-2 px-4 py-2 rounded-full border ${
-                status.connected
-                  ? "bg-green-500/10 border-green-500/30 text-green-400"
-                  : "bg-red-500/10 border-red-500/30 text-red-400"
-              }`}
-              data-testid="bot-status-badge"
-            >
-              {status.connected ? (
-                <>
-                  <Wifi className="w-4 h-4" />
-                  <span className="text-sm font-medium">متصل</span>
-                </>
-              ) : (
-                <>
-                  <WifiOff className="w-4 h-4" />
-                  <span className="text-sm font-medium">غير متصل</span>
-                </>
-              )}
-            </div>
+          {/* Status Badge */}
+          <div
+            className={`flex items-center gap-2 px-4 py-2 rounded-full border ${
+              status.connected
+                ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-400"
+                : "bg-red-500/10 border-red-500/30 text-red-400"
+            }`}
+            data-testid="bot-status-badge"
+          >
+            {status.connected ? <Wifi className="w-4 h-4" /> : <WifiOff className="w-4 h-4" />}
+            <span className="text-sm font-medium">
+              {status.connected ? "البوت متصل" : "غير متصل"}
+            </span>
+            {autoFetching && <Loader2 className="w-3 h-3 animate-spin" />}
           </div>
         </div>
 
-        {/* Bot Info Card */}
-        {botInfo && (
-          <div className="mb-6 p-5 rounded-2xl bg-gradient-to-br from-slate-900/80 to-slate-800/50 border border-slate-700/50 backdrop-blur">
-            <div className="flex items-center gap-4 flex-wrap">
-              <div className="flex items-center gap-3">
-                <Activity className="w-5 h-5 text-cyan-400" />
-                <div>
-                  <p className="text-xs text-slate-400">Bot ID</p>
-                  <p className="text-white font-mono">{botInfo.id}</p>
-                </div>
-              </div>
-              <div className="h-8 w-px bg-slate-700"></div>
-              <div className="flex items-center gap-3">
-                <User className="w-5 h-5 text-purple-400" />
-                <div>
-                  <p className="text-xs text-slate-400">Username</p>
-                  <p className="text-white font-mono">@{botInfo.username}</p>
-                </div>
-              </div>
-              <div className="h-8 w-px bg-slate-700"></div>
-              <div className="flex items-center gap-3">
-                <Sparkles className="w-5 h-5 text-amber-400" />
-                <div>
-                  <p className="text-xs text-slate-400">Name</p>
-                  <p className="text-white">{botInfo.first_name}</p>
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
+        <div className="grid lg:grid-cols-3 gap-6">
+          {/* LEFT: Avatar + Info Card */}
+          <div className="lg:col-span-1 space-y-6">
+            {/* Bot Avatar Card */}
+            <div className="p-6 rounded-2xl bg-gradient-to-br from-slate-900/80 to-slate-800/40 border border-slate-700/50 backdrop-blur">
+              <div className="flex flex-col items-center">
+                {/* Circular Avatar */}
+                <div className="relative group mb-4">
+                  <div
+                    className={`w-40 h-40 rounded-full overflow-hidden border-4 shadow-2xl transition-all ${
+                      status.connected
+                        ? "border-cyan-500/50 shadow-cyan-500/25"
+                        : "border-slate-700"
+                    }`}
+                  >
+                    {config.bot_image ? (
+                      <img
+                        src={config.bot_image}
+                        alt="Bot Avatar"
+                        className="w-full h-full object-cover"
+                        data-testid="bot-avatar-image"
+                      />
+                    ) : (
+                      <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-slate-800 to-slate-900">
+                        <Bot className="w-20 h-20 text-slate-600" />
+                      </div>
+                    )}
+                  </div>
 
-        <div className="grid md:grid-cols-3 gap-6">
-          {/* Left: Profile Image */}
-          <div className="md:col-span-1">
-            <div className="p-6 rounded-2xl bg-gradient-to-br from-slate-900/80 to-slate-800/50 border border-slate-700/50 backdrop-blur sticky top-8">
-              <h3 className="text-lg font-semibold text-white mb-4 flex items-center gap-2">
-                <Camera className="w-5 h-5 text-cyan-400" />
-                Bot Image
-              </h3>
-
-              <div className="relative group">
-                <div className="aspect-square rounded-2xl overflow-hidden bg-slate-800 border-2 border-slate-700 mb-4">
-                  {config.bot_image ? (
-                    <img
-                      src={config.bot_image}
-                      alt="Bot Profile"
-                      className="w-full h-full object-cover"
-                      data-testid="bot-profile-image"
-                    />
-                  ) : (
-                    <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-slate-800 to-slate-900">
-                      <Bot className="w-24 h-24 text-slate-600" />
+                  {/* Live status dot */}
+                  {status.connected && (
+                    <div className="absolute bottom-2 right-2 w-6 h-6 rounded-full bg-emerald-500 border-4 border-slate-900 flex items-center justify-center">
+                      <div className="w-2 h-2 rounded-full bg-white animate-pulse"></div>
                     </div>
                   )}
+
+                  {/* Upload overlay */}
+                  <button
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={uploadingImage}
+                    className="absolute inset-0 flex items-center justify-center rounded-full bg-black/60 opacity-0 group-hover:opacity-100 transition-opacity disabled:opacity-50"
+                    data-testid="upload-image-btn"
+                  >
+                    {uploadingImage ? (
+                      <Loader2 className="w-8 h-8 text-white animate-spin" />
+                    ) : (
+                      <Camera className="w-8 h-8 text-white" />
+                    )}
+                  </button>
                 </div>
 
                 <input
@@ -306,45 +345,87 @@ const BotManagement = () => {
                   data-testid="bot-image-input"
                 />
 
+                {/* Bot Name + Username */}
+                <div className="text-center">
+                  <h2 className="text-xl font-bold text-white" data-testid="displayed-bot-name">
+                    {config.bot_name || botInfo?.first_name || "لم يُحدد"}
+                  </h2>
+                  {config.bot_username && (
+                    <p
+                      className="text-cyan-400 text-sm mt-1 font-mono"
+                      dir="ltr"
+                      data-testid="displayed-bot-username"
+                    >
+                      @{config.bot_username}
+                    </p>
+                  )}
+                </div>
+
                 <button
                   onClick={() => fileInputRef.current?.click()}
                   disabled={uploadingImage}
-                  className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/30 text-cyan-400 transition-all disabled:opacity-50"
-                  data-testid="upload-image-btn"
+                  className="mt-4 w-full flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-slate-800/50 hover:bg-slate-800 border border-slate-700 text-slate-300 text-sm transition-all"
                 >
-                  {uploadingImage ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>جاري الرفع...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Upload className="w-4 h-4" />
-                      <span>رفع صورة</span>
-                    </>
-                  )}
+                  <Upload className="w-4 h-4" />
+                  <span>تغيير الصورة</span>
                 </button>
               </div>
-
-              <div className="mt-4 p-3 rounded-lg bg-amber-500/10 border border-amber-500/20">
-                <p className="text-xs text-amber-300 leading-relaxed">
-                  <strong>ملاحظة:</strong> صورة البوت الرسمية في Telegram تتم عبر @BotFather. هذه الصورة تُعرض في Dashboard فقط.
-                </p>
-              </div>
             </div>
+
+            {/* Bot Info Details */}
+            {botInfo && (
+              <div className="p-6 rounded-2xl bg-gradient-to-br from-slate-900/80 to-slate-800/40 border border-slate-700/50 backdrop-blur space-y-3">
+                <h3 className="text-white font-semibold mb-3 flex items-center gap-2">
+                  <Info className="w-4 h-4 text-cyan-400" />
+                  معلومات البوت
+                </h3>
+
+                <InfoRow
+                  icon={<Sparkles className="w-4 h-4 text-amber-400" />}
+                  label="Bot ID"
+                  value={botInfo.id?.toString()}
+                  testId="info-bot-id"
+                  mono
+                />
+                <InfoRow
+                  icon={<User className="w-4 h-4 text-purple-400" />}
+                  label="Username"
+                  value={botInfo.username ? `@${botInfo.username}` : "-"}
+                  testId="info-bot-username"
+                  mono
+                />
+                <InfoRow
+                  icon={<Users className="w-4 h-4 text-emerald-400" />}
+                  label="ينضم لمجموعات"
+                  value={botInfo.can_join_groups ? "نعم" : "لا"}
+                  testId="info-can-join"
+                />
+                <InfoRow
+                  icon={<MessageSquareCode className="w-4 h-4 text-blue-400" />}
+                  label="يقرأ الرسائل"
+                  value={botInfo.can_read_all_group_messages ? "نعم" : "لا"}
+                  testId="info-can-read"
+                />
+                <InfoRow
+                  icon={<Zap className="w-4 h-4 text-yellow-400" />}
+                  label="Inline Queries"
+                  value={botInfo.supports_inline_queries ? "نعم" : "لا"}
+                  testId="info-inline"
+                />
+              </div>
+            )}
           </div>
 
-          {/* Right: Form */}
-          <div className="md:col-span-2 space-y-6">
+          {/* RIGHT: Form */}
+          <div className="lg:col-span-2 space-y-6">
             {/* Bot Token */}
-            <div className="p-6 rounded-2xl bg-gradient-to-br from-slate-900/80 to-slate-800/50 border border-slate-700/50 backdrop-blur">
-              <label className="flex items-center gap-2 text-white font-semibold mb-3">
-                <Key className="w-4 h-4 text-red-400" />
-                Bot Token
-                <span className="text-red-400">*</span>
-              </label>
-              <div className="flex gap-2">
-                <div className="relative flex-1">
+            <Card
+              title="Bot Token"
+              icon={<Key className="w-4 h-4 text-red-400" />}
+              required
+            >
+              <div className="flex gap-2 flex-wrap">
+                <div className="relative flex-1 min-w-[240px]">
                   <input
                     type={showToken ? "text" : "password"}
                     value={config.bot_token || ""}
@@ -362,6 +443,11 @@ const BotManagement = () => {
                   >
                     {showToken ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
+                  {autoFetching && (
+                    <div className="absolute right-3 top-1/2 -translate-y-1/2 text-cyan-400">
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    </div>
+                  )}
                 </div>
                 <button
                   onClick={testToken}
@@ -378,88 +464,63 @@ const BotManagement = () => {
                 </button>
               </div>
               <p className="text-xs text-slate-500 mt-2">
-                احصل على Token من{" "}
+                ✨ يتم جلب بيانات البوت تلقائيًا عند إدخال Token صحيح •{" "}
                 <a
                   href="https://t.me/BotFather"
                   target="_blank"
                   rel="noopener noreferrer"
                   className="text-cyan-400 hover:underline"
                 >
-                  @BotFather
+                  احصل على Token من BotFather
                 </a>
               </p>
-            </div>
+            </Card>
 
-            {/* Bot Name & Username */}
-            <div className="grid md:grid-cols-2 gap-4">
-              <div className="p-6 rounded-2xl bg-gradient-to-br from-slate-900/80 to-slate-800/50 border border-slate-700/50 backdrop-blur">
-                <label className="flex items-center gap-2 text-white font-semibold mb-3">
-                  <User className="w-4 h-4 text-cyan-400" />
-                  Bot Name
-                </label>
-                <input
-                  type="text"
-                  value={config.bot_name || ""}
-                  onChange={(e) => handleInputChange("bot_name", e.target.value)}
-                  placeholder="اسم البوت"
-                  maxLength={64}
-                  className="w-full px-4 py-3 rounded-xl bg-slate-800/50 border border-slate-700 text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-500/50 focus:ring-2 focus:ring-cyan-500/20"
-                  data-testid="bot-name-input"
-                />
-                <p className="text-xs text-slate-500 mt-2">
-                  {(config.bot_name || "").length}/64 حرف
+            {/* Bot Name */}
+            <Card title="اسم البوت" icon={<User className="w-4 h-4 text-cyan-400" />}>
+              <input
+                type="text"
+                value={config.bot_name || ""}
+                onChange={(e) => handleInputChange("bot_name", e.target.value)}
+                placeholder="اسم البوت الظاهر للمستخدمين"
+                maxLength={64}
+                className="w-full px-4 py-3 rounded-xl bg-slate-800/50 border border-slate-700 text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-500/50 focus:ring-2 focus:ring-cyan-500/20"
+                data-testid="bot-name-input"
+              />
+              <div className="flex justify-between mt-2">
+                <p className="text-xs text-slate-500">حد Telegram الأقصى 64 حرف</p>
+                <p className="text-xs text-slate-500">
+                  {(config.bot_name || "").length}/64
                 </p>
               </div>
-
-              <div className="p-6 rounded-2xl bg-gradient-to-br from-slate-900/80 to-slate-800/50 border border-slate-700/50 backdrop-blur">
-                <label className="flex items-center gap-2 text-white font-semibold mb-3">
-                  <User className="w-4 h-4 text-purple-400" />
-                  Bot Username
-                  <span className="text-xs text-slate-500 mr-auto">(للعرض فقط)</span>
-                </label>
-                <input
-                  type="text"
-                  value={config.bot_username ? `@${config.bot_username}` : ""}
-                  disabled
-                  placeholder="@your_bot"
-                  className="w-full px-4 py-3 rounded-xl bg-slate-800/30 border border-slate-700/50 text-slate-400 cursor-not-allowed"
-                  data-testid="bot-username-input"
-                  dir="ltr"
-                />
-                <p className="text-xs text-slate-500 mt-2">
-                  يتم التغيير عبر @BotFather فقط
-                </p>
-              </div>
-            </div>
+            </Card>
 
             {/* Short Description */}
-            <div className="p-6 rounded-2xl bg-gradient-to-br from-slate-900/80 to-slate-800/50 border border-slate-700/50 backdrop-blur">
-              <label className="flex items-center gap-2 text-white font-semibold mb-3">
-                <MessageSquare className="w-4 h-4 text-emerald-400" />
-                وصف قصير
-                <span className="text-xs text-slate-500 mr-auto">(يظهر في ملف البوت)</span>
-              </label>
+            <Card
+              title="الوصف القصير"
+              icon={<MessageSquareCode className="w-4 h-4 text-emerald-400" />}
+              hint="يظهر في ملف البوت وقائمة المحادثات"
+            >
               <textarea
                 value={config.bot_short_description || ""}
                 onChange={(e) => handleInputChange("bot_short_description", e.target.value)}
-                placeholder="وصف قصير عن البوت..."
+                placeholder="وصف قصير جذاب عن البوت..."
                 maxLength={120}
                 rows={2}
                 className="w-full px-4 py-3 rounded-xl bg-slate-800/50 border border-slate-700 text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-500/50 focus:ring-2 focus:ring-cyan-500/20 resize-none"
                 data-testid="bot-short-description-input"
               />
-              <p className="text-xs text-slate-500 mt-2">
-                {(config.bot_short_description || "").length}/120 حرف
+              <p className="text-xs text-slate-500 mt-2 text-left">
+                {(config.bot_short_description || "").length}/120
               </p>
-            </div>
+            </Card>
 
             {/* Long Description */}
-            <div className="p-6 rounded-2xl bg-gradient-to-br from-slate-900/80 to-slate-800/50 border border-slate-700/50 backdrop-blur">
-              <label className="flex items-center gap-2 text-white font-semibold mb-3">
-                <FileText className="w-4 h-4 text-blue-400" />
-                وصف تفصيلي
-                <span className="text-xs text-slate-500 mr-auto">(يظهر عند فتح البوت)</span>
-              </label>
+            <Card
+              title="الوصف التفصيلي"
+              icon={<Info className="w-4 h-4 text-blue-400" />}
+              hint="يظهر عند فتح البوت لأول مرة"
+            >
               <textarea
                 value={config.bot_description || ""}
                 onChange={(e) => handleInputChange("bot_description", e.target.value)}
@@ -469,28 +530,28 @@ const BotManagement = () => {
                 className="w-full px-4 py-3 rounded-xl bg-slate-800/50 border border-slate-700 text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-500/50 focus:ring-2 focus:ring-cyan-500/20 resize-none"
                 data-testid="bot-description-input"
               />
-              <p className="text-xs text-slate-500 mt-2">
-                {(config.bot_description || "").length}/512 حرف
+              <p className="text-xs text-slate-500 mt-2 text-left">
+                {(config.bot_description || "").length}/512
               </p>
-            </div>
+            </Card>
 
             {/* Action Buttons */}
             <div className="flex gap-3 flex-wrap sticky bottom-4 z-10">
               <button
                 onClick={saveChanges}
                 disabled={saving || !config.bot_token}
-                className="flex-1 min-w-[200px] flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-600 hover:to-blue-700 text-white font-semibold shadow-lg shadow-cyan-500/25 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                className="flex-1 min-w-[220px] flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-600 hover:to-blue-700 text-white font-semibold shadow-lg shadow-cyan-500/25 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
                 data-testid="save-changes-btn"
               >
                 {saving ? (
                   <>
                     <Loader2 className="w-5 h-5 animate-spin" />
-                    <span>جاري الحفظ...</span>
+                    <span>جاري التحديث...</span>
                   </>
                 ) : (
                   <>
                     <Save className="w-5 h-5" />
-                    <span>حفظ التغييرات</span>
+                    <span>تحديث</span>
                   </>
                 )}
               </button>
@@ -498,7 +559,7 @@ const BotManagement = () => {
               <button
                 onClick={syncFromTelegram}
                 disabled={syncing || !config.bot_token}
-                className="flex items-center gap-2 px-5 py-3.5 rounded-xl bg-slate-800/50 hover:bg-slate-800 border border-slate-700 text-white transition-all disabled:opacity-50"
+                className="flex items-center gap-2 px-5 py-3.5 rounded-xl bg-slate-800/70 hover:bg-slate-800 border border-slate-700 text-white transition-all disabled:opacity-50"
                 data-testid="sync-btn"
               >
                 {syncing ? (
@@ -511,14 +572,38 @@ const BotManagement = () => {
             </div>
           </div>
         </div>
-
-        {/* Footer info */}
-        <div className="mt-8 text-center text-xs text-slate-500">
-          <p>جميع التغييرات تتم مباشرة مع Telegram API عبر Bot Token</p>
-        </div>
       </div>
     </div>
   );
 };
+
+// Reusable Components
+const Card = ({ title, icon, children, required, hint }) => (
+  <div className="p-6 rounded-2xl bg-gradient-to-br from-slate-900/80 to-slate-800/40 border border-slate-700/50 backdrop-blur">
+    <label className="flex items-center gap-2 text-white font-semibold mb-3">
+      {icon}
+      <span>{title}</span>
+      {required && <span className="text-red-400">*</span>}
+      {hint && <span className="text-xs text-slate-500 mr-auto">{hint}</span>}
+    </label>
+    {children}
+  </div>
+);
+
+const InfoRow = ({ icon, label, value, testId, mono }) => (
+  <div className="flex items-center justify-between p-2 rounded-lg hover:bg-slate-800/30 transition-colors">
+    <div className="flex items-center gap-2 text-slate-400 text-sm">
+      {icon}
+      <span>{label}</span>
+    </div>
+    <span
+      className={`text-white text-sm ${mono ? "font-mono" : ""}`}
+      dir={mono ? "ltr" : "rtl"}
+      data-testid={testId}
+    >
+      {value || "-"}
+    </span>
+  </div>
+);
 
 export default BotManagement;

@@ -45,6 +45,25 @@ async def periodic_cleanup():
             logger.error(f"Error in periodic cleanup: {e}")
 
 
+async def load_token_from_mongo() -> str:
+    """Try to load bot token from MongoDB (Dashboard's storage)"""
+    try:
+        mongo_url = os.environ.get("MONGO_URL", "")
+        db_name = os.environ.get("DB_NAME", "")
+        if not mongo_url or not db_name:
+            return ""
+        
+        from motor.motor_asyncio import AsyncIOMotorClient
+        client = AsyncIOMotorClient(mongo_url)
+        db = client[db_name]
+        doc = await db.bot_config.find_one({"id": "bot_config"}, {"_id": 0})
+        client.close()
+        return (doc or {}).get("bot_token", "") or ""
+    except Exception as e:
+        logger.warning(f"Could not load token from MongoDB: {e}")
+        return ""
+
+
 async def start_bot():
     """
     Start the bot
@@ -53,6 +72,18 @@ async def start_bot():
         logger.info("=" * 50)
         logger.info("Starting Telegram Video Downloader Bot")
         logger.info("=" * 50)
+        
+        # Load token: prefer .env; fallback to Dashboard's MongoDB
+        if not settings.bot_token:
+            logger.info("BOT_TOKEN not set in .env, trying MongoDB (Dashboard)...")
+            mongo_token = await load_token_from_mongo()
+            if mongo_token:
+                settings.bot_token = mongo_token
+                logger.info("✅ Loaded bot token from Dashboard (MongoDB)")
+            else:
+                logger.error("❌ No bot token found in .env or MongoDB")
+                logger.error("Please set BOT_TOKEN in .env or configure via Dashboard")
+                return
         
         # Initialize database
         logger.info("Initializing database...")

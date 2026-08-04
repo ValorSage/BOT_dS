@@ -2,16 +2,24 @@ import React from "react";
 import "@/App.css";
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { Toaster } from "sonner";
+import Sidebar from "@/components/Sidebar";
 import BotManagement from "@/pages/BotManagement";
+import Monitoring from "@/pages/Monitoring";
 
 function App() {
   return (
     <div className="App">
       <BrowserRouter>
-        <Routes>
-          <Route path="/" element={<Navigate to="/bot-management" replace />} />
-          <Route path="/bot-management" element={<BotManagement />} />
-        </Routes>
+        <div className="flex flex-row-reverse min-h-screen bg-slate-950">
+          <Sidebar />
+          <main className="flex-1 min-w-0">
+            <Routes>
+              <Route path="/" element={<Navigate to="/bot-management" replace />} />
+              <Route path="/bot-management" element={<BotManagement />} />
+              <Route path="/monitoring" element={<Monitoring />} />
+            </Routes>
+          </main>
+        </div>
       </BrowserRouter>
       <Toaster
         position="top-center"

@@ -16,6 +16,10 @@ class Settings(BaseSettings):
     # Telegram Bot Configuration
     bot_token: str = ""
     
+    # MongoDB (fallback for token if bot_token env is empty)
+    mongo_url: str = ""
+    mongo_db_name: str = ""
+    
     # Bot Settings
     max_file_size_mb: int = 2000
     max_concurrent_downloads: int = 3

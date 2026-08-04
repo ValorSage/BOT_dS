@@ -11,6 +11,7 @@ import uuid
 from datetime import datetime, timezone
 
 from bot_management import create_bot_router
+from monitoring import create_monitoring_router
 
 
 ROOT_DIR = Path(__file__).parent
@@ -67,6 +68,10 @@ async def get_status_checks():
 # Register Bot Management router
 bot_router = create_bot_router(db)
 api_router.include_router(bot_router)
+
+# Register Monitoring router
+monitoring_router = create_monitoring_router(db)
+api_router.include_router(monitoring_router)
 
 # Include the main router in the app
 app.include_router(api_router)

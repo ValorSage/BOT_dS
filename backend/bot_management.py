@@ -116,6 +116,85 @@ class TelegramAPI:
         """Get bot short description"""
         return await TelegramAPI.call_method(token, "getMyShortDescription")
 
+    @staticmethod
+    async def get_user_profile_photos(token: str, user_id: int) -> dict:
+        """Get user (bot) profile photos"""
+        return await TelegramAPI.call_method(
+            token, "getUserProfilePhotos", {"user_id": user_id, "limit": 1}
+        )
+
+    @staticmethod
+    async def get_file(token: str, file_id: str) -> dict:
+        """Get file info to build download URL"""
+        return await TelegramAPI.call_method(token, "getFile", {"file_id": file_id})
+
+    @staticmethod
+    async def download_file_bytes(token: str, file_path: str) -> Optional[bytes]:
+        """Download file from Telegram servers"""
+        url = f"https://api.telegram.org/file/bot{token}/{file_path}"
+        try:
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                response = await client.get(url)
+                if response.status_code == 200:
+                    return response.content
+                return None
+        except Exception as e:
+            logger.error(f"Failed to download file: {e}")
+            return None
+
+    @staticmethod
+    async def get_bot_avatar(token: str, bot_id: int) -> Optional[str]:
+        """
+        Get bot avatar as base64 data URL
+        Uses getUserProfilePhotos + getFile + download
+        """
+        try:
+            # Step 1: Get profile photos
+            photos_result = await TelegramAPI.get_user_profile_photos(token, bot_id)
+            if not photos_result["success"]:
+                return None
+
+            photos_data = photos_result["data"]
+            if photos_data.get("total_count", 0) == 0:
+                return None
+
+            # Get largest photo from first photo set
+            photos = photos_data.get("photos", [])
+            if not photos or not photos[0]:
+                return None
+
+            # Get the largest size (last in the array)
+            largest_photo = photos[0][-1]
+            file_id = largest_photo.get("file_id")
+            if not file_id:
+                return None
+
+            # Step 2: Get file info
+            file_result = await TelegramAPI.get_file(token, file_id)
+            if not file_result["success"]:
+                return None
+
+            file_path = file_result["data"].get("file_path")
+            if not file_path:
+                return None
+
+            # Step 3: Download the file
+            file_bytes = await TelegramAPI.download_file_bytes(token, file_path)
+            if not file_bytes:
+                return None
+
+            # Determine mime type from extension
+            ext = file_path.split(".")[-1].lower() if "." in file_path else "jpg"
+            mime = "image/jpeg" if ext in ("jpg", "jpeg") else f"image/{ext}"
+
+            # Convert to base64 data URL
+            b64 = base64.b64encode(file_bytes).decode("utf-8")
+            return f"data:{mime};base64,{b64}"
+
+        except Exception as e:
+            logger.error(f"Failed to get bot avatar: {e}")
+            return None
+
 
 # ===================== Router Factory =====================
 
@@ -169,33 +248,50 @@ def create_bot_router(db: AsyncIOMotorDatabase) -> APIRouter:
     
     @router.post("/test-token")
     async def test_bot_token(request: TokenTestRequest):
-        """Test if bot token is valid"""
+        """Test token AND fetch complete bot info from Telegram (auto-fetch all data)"""
         try:
             if not request.bot_token or len(request.bot_token) < 20:
                 return {"success": False, "message": "Token غير صالح - قصير جداً"}
-            
-            result = await TelegramAPI.get_me(request.bot_token)
-            
-            if result["success"]:
-                bot_info = result["data"]
-                return {
-                    "success": True,
-                    "message": "✅ الاتصال بالبوت ناجح!",
-                    "data": {
-                        "id": bot_info.get("id"),
-                        "username": bot_info.get("username"),
-                        "first_name": bot_info.get("first_name"),
-                        "can_join_groups": bot_info.get("can_join_groups"),
-                        "can_read_all_group_messages": bot_info.get("can_read_all_group_messages"),
-                        "supports_inline_queries": bot_info.get("supports_inline_queries"),
-                    }
-                }
-            else:
+
+            token = request.bot_token
+
+            # Step 1: getMe
+            me_result = await TelegramAPI.get_me(token)
+            if not me_result["success"]:
                 return {
                     "success": False,
-                    "message": f"❌ فشل الاتصال: {result.get('error')}"
+                    "message": f"❌ فشل الاتصال: {me_result.get('error')}"
                 }
-        
+
+            bot_info = me_result["data"]
+            bot_id = bot_info.get("id")
+
+            # Step 2: Fetch all other details in parallel (best-effort)
+            name_result = await TelegramAPI.get_my_name(token)
+            desc_result = await TelegramAPI.get_my_description(token)
+            short_desc_result = await TelegramAPI.get_my_short_description(token)
+
+            # Step 3: Try to fetch avatar
+            avatar_data_url = await TelegramAPI.get_bot_avatar(token, bot_id) if bot_id else None
+
+            return {
+                "success": True,
+                "message": "✅ تم الاتصال بالبوت وجلب جميع البيانات بنجاح!",
+                "data": {
+                    "id": bot_info.get("id"),
+                    "username": bot_info.get("username"),
+                    "first_name": bot_info.get("first_name"),
+                    "name": name_result["data"].get("name", bot_info.get("first_name", "")) if name_result["success"] else bot_info.get("first_name", ""),
+                    "description": desc_result["data"].get("description", "") if desc_result["success"] else "",
+                    "short_description": short_desc_result["data"].get("short_description", "") if short_desc_result["success"] else "",
+                    "can_join_groups": bot_info.get("can_join_groups"),
+                    "can_read_all_group_messages": bot_info.get("can_read_all_group_messages"),
+                    "supports_inline_queries": bot_info.get("supports_inline_queries"),
+                    "avatar": avatar_data_url,
+                    "has_avatar": avatar_data_url is not None,
+                }
+            }
+
         except Exception as e:
             logger.error(f"Error testing token: {e}")
             return {"success": False, "message": f"خطأ: {str(e)}"}
@@ -285,7 +381,7 @@ def create_bot_router(db: AsyncIOMotorDatabase) -> APIRouter:
     
     @router.post("/sync-from-telegram")
     async def sync_from_telegram():
-        """Sync bot info from Telegram to local database"""
+        """Sync bot info from Telegram to local database (including avatar)"""
         try:
             current = await get_config()
             token = current.get("bot_token")
@@ -303,7 +399,11 @@ def create_bot_router(db: AsyncIOMotorDatabase) -> APIRouter:
             short_desc_result = await TelegramAPI.get_my_short_description(token)
             
             bot_info = me_result["data"]
-            
+            bot_id = bot_info.get("id")
+
+            # Fetch avatar from Telegram
+            avatar_data_url = await TelegramAPI.get_bot_avatar(token, bot_id) if bot_id else None
+
             updated_config = {
                 "id": "bot_config",
                 "bot_token": token,
@@ -311,14 +411,14 @@ def create_bot_router(db: AsyncIOMotorDatabase) -> APIRouter:
                 "bot_name": name_result["data"].get("name", "") if name_result["success"] else bot_info.get("first_name", ""),
                 "bot_description": desc_result["data"].get("description", "") if desc_result["success"] else "",
                 "bot_short_description": short_desc_result["data"].get("short_description", "") if short_desc_result["success"] else "",
-                "bot_image": current.get("bot_image", ""),
+                "bot_image": avatar_data_url or current.get("bot_image", ""),
             }
             
             await save_config(updated_config)
             
             return {
                 "success": True,
-                "message": "✅ تم جلب البيانات من Telegram بنجاح!",
+                "message": "✅ تم جلب جميع البيانات من Telegram (بما فيها الصورة)!" if avatar_data_url else "✅ تم جلب البيانات (لا توجد صورة للبوت في Telegram)",
                 "data": updated_config
             }
         
