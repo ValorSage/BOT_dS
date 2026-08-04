@@ -44,6 +44,8 @@ const BotManagement = () => {
     bot_short_description: "",
     bot_image: "",
   });
+  const [hasStoredToken, setHasStoredToken] = useState(false);
+  const [maskedToken, setMaskedToken] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -83,9 +85,18 @@ const BotManagement = () => {
       const response = await axios.get(`${API}/bot/config`);
       if (response.data.success) {
         const data = response.data.data;
-        setConfig(data);
-        if (data.bot_token) {
-          lastAutoFetchedToken.current = data.bot_token;
+        // Token is not sent by backend (security). Use `has_token` and `bot_token_masked`.
+        setConfig({
+          bot_token: "",
+          bot_name: data.bot_name || "",
+          bot_username: data.bot_username || "",
+          bot_description: data.bot_description || "",
+          bot_short_description: data.bot_short_description || "",
+          bot_image: data.bot_image || "",
+        });
+        setHasStoredToken(!!data.has_token);
+        setMaskedToken(data.bot_token_masked || "");
+        if (data.has_token) {
           // Check status silently
           checkStatus();
         }
@@ -161,7 +172,7 @@ const BotManagement = () => {
   };
 
   const saveChanges = async () => {
-    if (!config.bot_token) {
+    if (!config.bot_token && !hasStoredToken) {
       toast.error("Bot Token مطلوب");
       return;
     }
@@ -172,17 +183,21 @@ const BotManagement = () => {
 
     setSaving(true);
     try {
-      const response = await axios.post(`${API}/bot/config`, {
-        bot_token: config.bot_token,
+      const payload = {
         bot_name: config.bot_name || null,
         bot_description: config.bot_description || null,
         bot_short_description: config.bot_short_description || null,
         bot_image: config.bot_image || null,
-      });
+      };
+      // Only send bot_token if user typed a new one; otherwise backend uses stored token
+      if (config.bot_token) payload.bot_token = config.bot_token;
+
+      const response = await axios.post(`${API}/bot/config`, payload);
 
       if (response.data.success) {
         toast.success(response.data.message);
-        setConfig(response.data.data);
+        // Reload masked token / has_token after save
+        await loadConfig();
 
         const failed = (response.data.sync_results || []).filter((r) => !r.success);
         failed.forEach((f) => {
@@ -204,8 +219,17 @@ const BotManagement = () => {
       const response = await axios.post(`${API}/bot/sync-from-telegram`);
       if (response.data.success) {
         toast.success(response.data.message);
-        setConfig(response.data.data);
+        const data = response.data.data;
+        setConfig({
+          bot_token: "",
+          bot_name: data.bot_name || "",
+          bot_username: data.bot_username || "",
+          bot_description: data.bot_description || "",
+          bot_short_description: data.bot_short_description || "",
+          bot_image: data.bot_image || "",
+        });
         await checkStatus();
+        await loadConfig(); // refresh masked token state
       }
     } catch (error) {
       toast.error("فشل الجلب: " + (error.response?.data?.detail || error.message));
@@ -430,7 +454,11 @@ const BotManagement = () => {
                     type={showToken ? "text" : "password"}
                     value={config.bot_token || ""}
                     onChange={(e) => handleInputChange("bot_token", e.target.value)}
-                    placeholder="1234567890:ABCdefGHI..."
+                    placeholder={
+                      hasStoredToken
+                        ? `Token محفوظ: ${maskedToken} — اترك فارغاً للاحتفاظ به`
+                        : "1234567890:ABCdefGHI..."
+                    }
                     className="w-full px-4 py-3 pr-12 rounded-xl bg-slate-800/50 border border-slate-700 text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-500/50 focus:ring-2 focus:ring-cyan-500/20 font-mono text-sm"
                     dir="ltr"
                     data-testid="bot-token-input"
@@ -451,7 +479,7 @@ const BotManagement = () => {
                 </div>
                 <button
                   onClick={testToken}
-                  disabled={testing || !config.bot_token}
+                  disabled={testing || (!config.bot_token && !hasStoredToken)}
                   className="px-5 py-3 rounded-xl bg-purple-500/10 hover:bg-purple-500/20 border border-purple-500/30 text-purple-300 transition-all disabled:opacity-50 flex items-center gap-2 whitespace-nowrap font-medium"
                   data-testid="test-token-btn"
                 >
@@ -464,7 +492,13 @@ const BotManagement = () => {
                 </button>
               </div>
               <p className="text-xs text-slate-500 mt-2">
-                ✨ يتم جلب بيانات البوت تلقائيًا عند إدخال Token صحيح •{" "}
+                {hasStoredToken ? (
+                  <>
+                    🔒 يوجد Token محفوظ ومُشفَّر. أدخل واحداً جديداً فقط لاستبداله •{" "}
+                  </>
+                ) : (
+                  <>✨ يتم جلب بيانات البوت تلقائيًا عند إدخال Token صحيح • </>
+                )}
                 <a
                   href="https://t.me/BotFather"
                   target="_blank"
@@ -539,7 +573,7 @@ const BotManagement = () => {
             <div className="flex gap-3 flex-wrap sticky bottom-4 z-10">
               <button
                 onClick={saveChanges}
-                disabled={saving || !config.bot_token}
+                disabled={saving || (!config.bot_token && !hasStoredToken)}
                 className="flex-1 min-w-[220px] flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-600 hover:to-blue-700 text-white font-semibold shadow-lg shadow-cyan-500/25 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
                 data-testid="save-changes-btn"
               >

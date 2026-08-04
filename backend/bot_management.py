@@ -232,15 +232,17 @@ def create_bot_router(db: AsyncIOMotorDatabase) -> APIRouter:
     
     @router.get("/config")
     async def get_bot_config():
-        """Get current bot configuration"""
+        """Get current bot configuration (token is masked for security)"""
         try:
             config = await get_config()
-            # Mask token for security (show only last 10 chars)
-            if config.get("bot_token"):
-                token = config["bot_token"]
-                config["bot_token_masked"] = f"...{token[-10:]}" if len(token) > 10 else "***"
-                # Don't send full token to frontend
-                config["bot_token"] = token  # Send full for now, will mask on display
+            token = config.get("bot_token", "") or ""
+            # Return a masked token; frontend uses `has_token` to know if configured
+            config["has_token"] = bool(token)
+            config["bot_token_masked"] = (
+                f"{token[:6]}...{token[-6:]}" if len(token) >= 20 else ""
+            )
+            # Never return the full token in responses
+            config["bot_token"] = ""
             return {"success": True, "data": config}
         except Exception as e:
             logger.error(f"Error getting bot config: {e}")
