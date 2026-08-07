@@ -66,6 +66,21 @@ class TestBotManagement:
         r = s.post(f"{API}/bot/upload-image", files=files, timeout=15)
         assert r.status_code == 400
 
+    def test_upload_image_svg_rejected(self, s):
+        # SVG can contain scripts (Stored XSS) and should be rejected
+        svg = b"<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>"
+        files = {"file": ("test.svg", svg, "image/svg+xml")}
+        r = s.post(f"{API}/bot/upload-image", files=files, timeout=15)
+        assert r.status_code == 400
+
+    def test_config_update_unsafe_image_prefix_rejected(self, s):
+        # Unsafe prefix (e.g. text/html) should be rejected to prevent XSS / malicious data URIs
+        r = s.post(f"{API}/bot/config", json={
+            "bot_token": "1234567890:AAEbadTokenThatDoesntActuallyExistABC",
+            "bot_image": "data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg=="
+        }, timeout=15)
+        assert r.status_code == 400
+
     def test_post_config_without_token(self, s):
         # First clear any stored token by checking - if config has token stored from prior tests, this may pass.
         # Use empty update; endpoint reads existing config token.
@@ -116,6 +131,14 @@ class TestMonitoring:
         assert r.status_code == 200
         j = r.json()
         assert j["success"] is True
+
+    def test_downloads_history_invalid_limits(self, s):
+        # Limit > 100 or < 1 should be rejected to prevent Denial of Service or invalid queries
+        r_large = s.get(f"{API}/monitoring/downloads/history?limit=101", timeout=15)
+        assert r_large.status_code == 400
+
+        r_small = s.get(f"{API}/monitoring/downloads/history?limit=0", timeout=15)
+        assert r_small.status_code == 400
 
     def test_stop_backend_forbidden(self, s):
         r = s.post(f"{API}/monitoring/services/backend/stop", timeout=15)
