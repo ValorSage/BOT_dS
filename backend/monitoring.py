@@ -222,6 +222,11 @@ def create_monitoring_router(db: AsyncIOMotorDatabase) -> APIRouter:
     @router.get("/downloads/history")
     async def get_downloads_history(limit: int = 20):
         """Get download history from bot's SQLite database"""
+        if limit < 1 or limit > 100:
+            raise HTTPException(
+                status_code=400,
+                detail="يجب أن تكون قيمة الحد بين 1 و 100"
+            )
         try:
             db_path = Path("/app/telegram_bot/telegram_bot.db")
             if not db_path.exists():

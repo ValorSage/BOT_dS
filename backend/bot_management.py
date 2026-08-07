@@ -7,6 +7,7 @@ from fastapi import APIRouter, HTTPException, UploadFile, File
 from pydantic import BaseModel, Field, ConfigDict
 from typing import Optional
 from datetime import datetime, timezone
+from pathlib import Path
 from motor.motor_asyncio import AsyncIOMotorDatabase
 import httpx
 import base64
@@ -185,6 +186,8 @@ class TelegramAPI:
 
             # Determine mime type from extension
             ext = file_path.split(".")[-1].lower() if "." in file_path else "jpg"
+            if ext not in ("jpg", "jpeg", "png", "gif", "webp"):
+                ext = "jpg"
             mime = "image/jpeg" if ext in ("jpg", "jpeg") else f"image/{ext}"
 
             # Convert to base64 data URL
@@ -302,6 +305,21 @@ def create_bot_router(db: AsyncIOMotorDatabase) -> APIRouter:
     async def update_bot_config(update: BotConfigUpdate):
         """Update bot configuration and sync with Telegram"""
         try:
+            # Validate bot_image prefix to prevent malicious data URLs (XSS, etc.)
+            if update.bot_image:
+                ALLOWED_PREFIXES = (
+                    "data:image/png;base64,",
+                    "data:image/jpeg;base64,",
+                    "data:image/jpg;base64,",
+                    "data:image/gif;base64,",
+                    "data:image/webp;base64,"
+                )
+                if not update.bot_image.startswith(ALLOWED_PREFIXES):
+                    raise HTTPException(
+                        status_code=400,
+                        detail="صيغة الصورة غير صالحة. يجب أن تكون الصورة بصيغة base64 وبنوع PNG, JPEG, GIF أو WEBP"
+                    )
+
             # Get current config
             current = await get_config()
             
@@ -434,9 +452,22 @@ def create_bot_router(db: AsyncIOMotorDatabase) -> APIRouter:
     async def upload_bot_image(file: UploadFile = File(...)):
         """Upload bot profile image (stored locally as base64)"""
         try:
-            # Validate file type
-            if not file.content_type.startswith("image/"):
-                raise HTTPException(status_code=400, detail="يجب أن يكون الملف صورة")
+            # Validate file type using a strict safe whitelist
+            ALLOWED_IMAGE_TYPES = {"image/png", "image/jpeg", "image/jpg", "image/gif", "image/webp"}
+            if file.content_type not in ALLOWED_IMAGE_TYPES:
+                raise HTTPException(
+                    status_code=400,
+                    detail="نوع ملف الصورة غير مسموح به. الأنواع المسموحة هي: PNG, JPEG, GIF, WEBP"
+                )
+
+            # Validate file extension as well (prevent bypass via MIME manipulation)
+            ext = Path(file.filename or "").suffix.lower()
+            ALLOWED_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
+            if ext not in ALLOWED_EXTENSIONS:
+                raise HTTPException(
+                    status_code=400,
+                    detail="امتداد الملف غير مسموح به."
+                )
             
             # Read file
             contents = await file.read()
