@@ -12,8 +12,12 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 import httpx
 import base64
 import logging
+import re
 
 logger = logging.getLogger(__name__)
+
+# Regular expression to strictly validate Telegram bot token format: digits followed by colon and alphanumeric/hyphen/underscore
+TOKEN_REGEX = re.compile(r"^\d+:[A-Za-z0-9_-]+$")
 
 TELEGRAM_API_BASE = "https://api.telegram.org/bot"
 
@@ -258,6 +262,10 @@ def create_bot_router(db: AsyncIOMotorDatabase) -> APIRouter:
             if not request.bot_token or len(request.bot_token) < 20:
                 return {"success": False, "message": "Token غير صالح - قصير جداً"}
 
+            # Validate token format to prevent path traversal / SSRF / injection vectors
+            if not TOKEN_REGEX.match(request.bot_token):
+                return {"success": False, "message": "صيغة Token غير صالحة"}
+
             token = request.bot_token
 
             # Step 1: getMe
@@ -328,6 +336,10 @@ def create_bot_router(db: AsyncIOMotorDatabase) -> APIRouter:
             
             if not new_token:
                 raise HTTPException(status_code=400, detail="Bot Token مطلوب")
+
+            # Validate token format to prevent path traversal / SSRF / injection vectors
+            if not TOKEN_REGEX.match(new_token):
+                raise HTTPException(status_code=400, detail="صيغة Token غير صالحة")
             
             # Verify token by calling getMe
             token_check = await TelegramAPI.get_me(new_token)
