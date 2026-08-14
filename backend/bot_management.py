@@ -17,6 +17,15 @@ logger = logging.getLogger(__name__)
 
 TELEGRAM_API_BASE = "https://api.telegram.org/bot"
 
+import re
+
+# Strict regex pattern for Telegram Bot Token validation to prevent SSRF and path traversal
+BOT_TOKEN_PATTERN = re.compile(r"^\d+:[A-Za-z0-9_-]+$")
+
+def validate_bot_token(token: str) -> bool:
+    """Validate Telegram Bot Token format to prevent SSRF, path traversal, etc."""
+    return bool(BOT_TOKEN_PATTERN.match(token))
+
 
 # ===================== Models =====================
 
@@ -59,6 +68,9 @@ class TelegramAPI:
     @staticmethod
     async def call_method(token: str, method: str, params: Optional[dict] = None) -> dict:
         """Call Telegram Bot API method"""
+        # Validate bot token format before outbound network requests
+        if not validate_bot_token(token):
+            return {"success": False, "error": "البوت توكن غير صالح - تنسيق خاطئ"}
         url = f"{TELEGRAM_API_BASE}{token}/{method}"
         
         async with httpx.AsyncClient(timeout=15.0) as client:
@@ -132,6 +144,9 @@ class TelegramAPI:
     @staticmethod
     async def download_file_bytes(token: str, file_path: str) -> Optional[bytes]:
         """Download file from Telegram servers"""
+        # Validate bot token format before outbound network requests
+        if not validate_bot_token(token):
+            return None
         url = f"https://api.telegram.org/file/bot{token}/{file_path}"
         try:
             async with httpx.AsyncClient(timeout=30.0) as client:
@@ -255,8 +270,9 @@ def create_bot_router(db: AsyncIOMotorDatabase) -> APIRouter:
     async def test_bot_token(request: TokenTestRequest):
         """Test token AND fetch complete bot info from Telegram (auto-fetch all data)"""
         try:
-            if not request.bot_token or len(request.bot_token) < 20:
-                return {"success": False, "message": "Token غير صالح - قصير جداً"}
+            # Validate format with strict regex to prevent SSRF and path traversal
+            if not request.bot_token or not validate_bot_token(request.bot_token) or len(request.bot_token) < 20:
+                return {"success": False, "message": "Token غير صالح"}
 
             token = request.bot_token
 
@@ -329,6 +345,10 @@ def create_bot_router(db: AsyncIOMotorDatabase) -> APIRouter:
             if not new_token:
                 raise HTTPException(status_code=400, detail="Bot Token مطلوب")
             
+            # Validate format with strict regex to prevent SSRF and path traversal
+            if not validate_bot_token(new_token):
+                raise HTTPException(status_code=400, detail="البوت توكن غير صالح")
+
             # Verify token by calling getMe
             token_check = await TelegramAPI.get_me(new_token)
             if not token_check["success"]:

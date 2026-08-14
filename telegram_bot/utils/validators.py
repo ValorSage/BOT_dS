@@ -16,6 +16,9 @@ def validate_url(url: str) -> bool:
     """
     try:
         result = urlparse(url)
+        # Strictly restrict allowed schemes to 'http' and 'https' to prevent protocol-based attacks
+        if result.scheme.lower() not in ('http', 'https'):
+            return False
         return all([result.scheme, result.netloc])
     except Exception:
         return False
