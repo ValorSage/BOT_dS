@@ -12,10 +12,12 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 import httpx
 import base64
 import logging
+import re
 
 logger = logging.getLogger(__name__)
 
 TELEGRAM_API_BASE = "https://api.telegram.org/bot"
+BOT_TOKEN_REGEX = re.compile(r"^\d+:[A-Za-z0-9_-]+$")
 
 
 # ===================== Models =====================
@@ -255,8 +257,8 @@ def create_bot_router(db: AsyncIOMotorDatabase) -> APIRouter:
     async def test_bot_token(request: TokenTestRequest):
         """Test token AND fetch complete bot info from Telegram (auto-fetch all data)"""
         try:
-            if not request.bot_token or len(request.bot_token) < 20:
-                return {"success": False, "message": "Token غير صالح - قصير جداً"}
+            if not request.bot_token or len(request.bot_token) < 20 or not BOT_TOKEN_REGEX.match(request.bot_token):
+                return {"success": False, "message": "Token غير صالح - صيغة غير صحيحة"}
 
             token = request.bot_token
 
@@ -319,6 +321,9 @@ def create_bot_router(db: AsyncIOMotorDatabase) -> APIRouter:
                         status_code=400,
                         detail="صيغة الصورة غير صالحة. يجب أن تكون الصورة بصيغة base64 وبنوع PNG, JPEG, GIF أو WEBP"
                     )
+
+            if update.bot_token is not None and not BOT_TOKEN_REGEX.match(update.bot_token):
+                raise HTTPException(status_code=400, detail="Bot Token غير صالح - صيغة غير صحيحة")
 
             # Get current config
             current = await get_config()

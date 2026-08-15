@@ -38,6 +38,19 @@ class TestBotManagement:
         assert j["success"] is False
         assert "message" in j
 
+    def test_test_token_malformed_pattern(self, s):
+        # Invalid pattern format (e.g., path traversal or non-numeric prefix)
+        r = s.post(f"{API}/bot/test-token", json={"bot_token": "../invalid_token_pattern_here"}, timeout=15)
+        assert r.status_code == 200
+        j = r.json()
+        assert j["success"] is False
+        assert "message" in j
+
+    def test_config_update_malformed_token_rejected(self, s):
+        # Malformed token in config update should return HTTP 400
+        r = s.post(f"{API}/bot/config", json={"bot_token": "../invalid_token_pattern_here"}, timeout=15)
+        assert r.status_code == 400
+
     def test_test_token_fake_wellformatted(self, s):
         r = s.post(f"{API}/bot/test-token",
                    json={"bot_token": "1234567890:AAEbadTokenThatDoesntActuallyExistABC"},
