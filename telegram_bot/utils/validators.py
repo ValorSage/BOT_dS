@@ -6,17 +6,19 @@ from config.constants import SUPPORTED_PLATFORMS
 
 def validate_url(url: str) -> bool:
     """
-    Validate if string is a valid URL
+    Validate if string is a valid HTTP/HTTPS URL.
+    Restricts allowed schemes to 'http' and 'https' to prevent protocol-based SSRF/local file access vulnerabilities.
     
     Args:
         url: URL string to validate
         
     Returns:
-        True if valid URL, False otherwise
+        True if valid HTTP/HTTPS URL, False otherwise
     """
     try:
         result = urlparse(url)
-        return all([result.scheme, result.netloc])
+        # Strictly enforce allowed schemes ('http' and 'https') to prevent SSRF or file://, gopher://, etc.
+        return result.scheme.lower() in ("http", "https") and bool(result.netloc)
     except Exception:
         return False
 
