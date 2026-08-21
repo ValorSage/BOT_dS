@@ -12,10 +12,17 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 import httpx
 import base64
 import logging
+import re
 
 logger = logging.getLogger(__name__)
 
 TELEGRAM_API_BASE = "https://api.telegram.org/bot"
+TELEGRAM_TOKEN_REGEX = re.compile(r"^\d+:[A-Za-z0-9_-]+$")
+
+
+def is_valid_telegram_token(token: str) -> bool:
+    """Validate Telegram Bot Token format to prevent SSRF or Path Traversal"""
+    return bool(token and TELEGRAM_TOKEN_REGEX.match(token))
 
 
 # ===================== Models =====================
@@ -255,8 +262,8 @@ def create_bot_router(db: AsyncIOMotorDatabase) -> APIRouter:
     async def test_bot_token(request: TokenTestRequest):
         """Test token AND fetch complete bot info from Telegram (auto-fetch all data)"""
         try:
-            if not request.bot_token or len(request.bot_token) < 20:
-                return {"success": False, "message": "Token غير صالح - قصير جداً"}
+            if not is_valid_telegram_token(request.bot_token):
+                return {"success": False, "message": "Token غير صالح - صيغة التوكن غير صحيحة"}
 
             token = request.bot_token
 
@@ -326,8 +333,11 @@ def create_bot_router(db: AsyncIOMotorDatabase) -> APIRouter:
             # Determine which token to use
             new_token = update.bot_token if update.bot_token else current.get("bot_token", "")
             
-            if not new_token:
-                raise HTTPException(status_code=400, detail="Bot Token مطلوب")
+            if not is_valid_telegram_token(new_token):
+                raise HTTPException(
+                    status_code=400,
+                    detail="صيغة Bot Token غير صالحة"
+                )
             
             # Verify token by calling getMe
             token_check = await TelegramAPI.get_me(new_token)
@@ -406,8 +416,8 @@ def create_bot_router(db: AsyncIOMotorDatabase) -> APIRouter:
             current = await get_config()
             token = current.get("bot_token")
             
-            if not token:
-                raise HTTPException(status_code=400, detail="لا يوجد Token محفوظ")
+            if not is_valid_telegram_token(token):
+                raise HTTPException(status_code=400, detail="Bot Token غير صالح أو غير موجود")
             
             # Get all info from Telegram
             me_result = await TelegramAPI.get_me(token)
@@ -504,12 +514,12 @@ def create_bot_router(db: AsyncIOMotorDatabase) -> APIRouter:
             current = await get_config()
             token = current.get("bot_token")
             
-            if not token:
+            if not token or not is_valid_telegram_token(token):
                 return {
                     "success": True,
                     "data": {
                         "connected": False,
-                        "message": "لم يتم إعداد Token بعد"
+                        "message": "لم يتم إعداد Token بعد" if not token else "Token غير صالح"
                     }
                 }
             
