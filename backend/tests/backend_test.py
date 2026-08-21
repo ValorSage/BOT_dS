@@ -48,6 +48,14 @@ class TestBotManagement:
         # Should mention Unauthorized or similar Telegram error
         assert "message" in j
 
+    def test_test_token_path_traversal_rejected(self, s):
+        # Malformed tokens containing slashes or invalid chars should be rejected
+        r = s.post(f"{API}/bot/test-token", json={"bot_token": "../admin/token"}, timeout=15)
+        assert r.status_code == 200
+        j = r.json()
+        assert j["success"] is False
+        assert "صيغة التوكن غير صحيحة" in j["message"] or "غير صالح" in j["message"]
+
     def test_upload_image_valid_png(self, s):
         # Minimal 1x1 PNG
         png = bytes.fromhex(
